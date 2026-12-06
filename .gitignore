@@ -1,0 +1,8 @@
+.venv/
+data/
+runs/
+*.log
+flink-job/target/
+__pycache__/
+.idea/
+RNMP_homework1/

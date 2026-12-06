@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="mk">
+<head>
+<meta charset="utf-8">
+<title>РНМП Домашна задача 1 · Martin Mitevski</title>
+<style>
+@page { size: A4; margin: 16mm 16mm 18mm 16mm; }
+:root {
+  --ink: #191919; --muted: #5c5c5c; --rule: #d9d9d9; --accent: #1b64be;
+  --fill-1: #eef5fe; --fill-2: #fff3ea; --fill-3: #e9f8f3; --code: #f5f5f5;
+}
+* { box-sizing: border-box; }
+body { font-family: "Segoe UI", Arial, sans-serif; font-size: 10.4pt; line-height: 1.45; color: var(--ink); margin: 0; }
+h1 { font-size: 20pt; margin: 0 0 2mm; line-height: 1.2; }
+h2 { font-size: 13.5pt; color: var(--accent); margin: 7mm 0 2mm; padding-bottom: 1mm; border-bottom: 1px solid var(--rule); break-after: avoid; }
+h3 { font-size: 11pt; margin: 4mm 0 1.5mm; break-after: avoid; }
+p { margin: 0 0 2.2mm; }
+ul, ol { margin: 0 0 2.5mm; padding-left: 6mm; }
+li { margin-bottom: 1mm; }
+.subtitle { color: var(--muted); font-size: 10.5pt; margin-bottom: 1mm; }
+.meta { display: flex; gap: 8mm; color: var(--muted); font-size: 9.5pt; border-bottom: 2px solid var(--accent); padding-bottom: 3mm; margin-bottom: 4mm; }
+.meta b { color: var(--ink); font-weight: 600; }
+code, .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 9pt; }
+code { background: var(--code); padding: 0 1mm; border-radius: 2px; }
+pre { font-family: Consolas, "Cascadia Mono", monospace; font-size: 8.4pt; background: var(--code); border: 1px solid #e6e6e6; border-radius: 3px; padding: 2.5mm 3mm; margin: 1.5mm 0 3mm; white-space: pre-wrap; break-inside: avoid; line-height: 1.35; }
+table { border-collapse: collapse; width: 100%; margin: 1.5mm 0 3.5mm; font-size: 9.4pt; break-inside: avoid; }
+th, td { border-bottom: 1px solid var(--rule); padding: 1.3mm 2mm; text-align: left; vertical-align: top; }
+th { background: #f3f3f3; font-weight: 600; border-bottom: 1px solid #bdbdbd; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+tr.hl td { background: #fff8e6; }
+.figure { margin: 2mm 0 4mm; break-inside: avoid; }
+.figure svg { width: 100%; height: auto; display: block; }
+.caption { text-align: center; color: var(--muted); font-size: 9pt; margin-top: 1mm; }
+.note { border-left: 3px solid var(--accent); background: var(--fill-1); padding: 2mm 3mm; margin: 2mm 0 3mm; break-inside: avoid; }
+.warn { border-left: 3px solid #f18a59; background: var(--fill-2); padding: 2mm 3mm; margin: 2mm 0 3mm; break-inside: avoid; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm; }
+.pb { break-before: page; }
+.small { font-size: 9pt; color: var(--muted); }
+</style>
+</head>
+<body>
+
+<h1>Домашна задача 1: Процесирање на потоци со Apache Flink</h1>
+<div class="subtitle">Квалитет на воздухот во реално време: Sensor.Community PMS5003, септември 2026</div>
+<div class="meta">
+  <span>Автор: <b>Martin Mitevski</b></span>
+  <span>Предмет: <b>Вовед во рударење на масивни податоци</b>, ФИНКИ</span>
+  <span>Декември 2026</span>
+</div>
+
+<p>Решението е составено од Python producer кој го пушта податочното множество во Apache Kafka како поток во симулирано реално
+време, и Flink 2.3 апликација (Java 17, Maven) со два модула: <b>аналитички</b> (прозорци во event time по сензор) и
+<b>event-driven</b> (аларми со состојба и тајмери по сензор). Сите излези се JSON пораки во посебни Kafka topics, а Streamlit
+dashboard (бонус) ги прикажува во живо. Командите за стартување се во <code>README.md</code>.</p>
+
+<h2>1. Податочно множество и клуч</h2>
+<table>
+<tr><th style="width:28%">Извор</th><td>Sensor.Community, граѓански сензори за честички во воздухот, тип PMS5003<br>
+<span class="mono">https://archive.sensor.community/csv_per_month/2026-09/2026-09_pms5003.zip</span></td></tr>
+<tr><th>Формат</th><td>CSV одделен со <code>;</code>: <code>sensor_id;sensor_type;location;lat;lon;timestamp;P1;P2;P0</code>, ~30 MB zip / 256 MB CSV</td></tr>
+<tr><th>Обем</th><td>3.818.664 мерења од 212 сензори, 01.09–30.09.2026, во просек <b>~88 мерења во минута</b></td></tr>
+<tr><th>Event time</th><td><code>timestamp</code> (UTC, до секунда); датотеката е сортирана по време</td></tr>
+<tr><th>Вредности</th><td><code>P2</code> = PM2.5, <code>P1</code> = PM10, <code>P0</code> = PM1 (µg/m³)</td></tr>
+<tr><th>Клуч</th><td><b><code>sensor_id</code></b>: Kafka клуч на секоја порака и клуч за <code>keyBy</code> во двата модула</td></tr>
+</table>
+<p>Множеството ги исполнува условите: секое мерење има временска ознака; настаните се чести (~88/мин.; еден сензор праќа на секои
+146 s, медијана); податоците природно се партиционираат по сензор; слободно е достапно. Секој сензор е независен извор, па
+агрегациите и алармите по сензор се смислени и паралелно се процесираат: Kafka го распоредува клучот на една од 4-те партиции,
+а Flink по <code>keyBy</code> ја чува состојбата на сензорот на точно една паралелна инстанца.</p>
+<p><b>Чистење на податоците.</b> 41.564 мерења имаат текст наместо вредности (<code>unavailable</code>, <code>unknown</code>), а ~39.000 PM2.5 вредности се
+над 1000 µg/m³ (надвор од опсегот на сензорот). Producer-от нечисловните вредности ги праќа како <code>null</code>; во Flink
+мерење со PM2.5 надвор од [0, 1000] не влегува во прозорците и не се смета за загадување (PM10 се зема ако е во [0, 2000]), но
+сепак се смета како знак дека сензорот е активен.</p>
+
+<h2>2. Архитектура</h2>
+<table>
+<tr><th style="width:24%">Компонента</th><th>Технологија и поставки</th></tr>
+<tr><td>Kafka</td><td>Од репозиториумот на предметот (<code>apache/kafka:3.9.0</code>, KRaft) на <code>localhost:9092</code>; за контејнери <code>kafka:9093</code>.
+Topics: <code>sensor-raw</code> (4 партиции), <code>sensor-analytics</code>, <code>sensor-alerts</code>; <code>retention.ms=-1</code>, бидејќи
+event time на податоците е постар од стандардните 7 дена задржување.</td></tr>
+<tr><td>Flink</td><td>Flink 2.3.0 во Docker (<code>flink:2.3.0-java17</code>): JobManager + TaskManager со 8 slots, на истата Docker мрежа како Kafka.
+Апликацијата е Maven проект (<code>flink-connector-kafka 5.1.0-2.3</code>, Java 17) со паралелизам 4, колку што има партиции.
+Користи само Flink 2.x API: <code>KafkaSource</code>/<code>KafkaSink</code>, <code>Duration</code>, <code>open(OpenContext)</code>.</td></tr>
+<tr><td>Producer</td><td>Python 3, <code>kafka-python</code>, <code>pandas</code></td></tr>
+<tr><td>Dashboard</td><td>Streamlit + Plotly; позадинска нишка ги чита двата излезни topics и страницата се освежува секои неколку секунди</td></tr>
+</table>
+
+<div class="figure">
+<svg viewBox="0 0 800 300" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Arial, sans-serif" font-size="12">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#5c5c5c"/>
+    </marker>
+  </defs>
+  <rect x="8" y="110" width="88" height="60" rx="6" fill="#f3f3f3" stroke="#9c9c9c"/>
+  <text x="52" y="135" text-anchor="middle" font-weight="600">CSV</text>
+  <text x="52" y="152" text-anchor="middle" font-size="10" fill="#5c5c5c">PMS5003, 09/2026</text>
+
+  <rect x="118" y="88" width="122" height="104" rx="6" fill="#fff3ea" stroke="#f18a59"/>
+  <text x="179" y="108" text-anchor="middle" font-weight="600">producer.py</text>
+  <text x="179" y="127" text-anchor="middle" font-size="10.5">сортира по време</text>
+  <text x="179" y="142" text-anchor="middle" font-size="10.5">забрзување (--speedup)</text>
+  <text x="179" y="157" text-anchor="middle" font-size="10.5">неред (--late-prob)</text>
+  <text x="179" y="172" text-anchor="middle" font-size="10.5">flush маркер</text>
+
+  <rect x="262" y="96" width="108" height="88" rx="6" fill="#262626" stroke="#262626"/>
+  <text x="316" y="117" text-anchor="middle" font-weight="600" fill="#ffffff">Kafka</text>
+  <text x="316" y="136" text-anchor="middle" fill="#ffffff">sensor-raw</text>
+  <text x="316" y="153" text-anchor="middle" font-size="10" fill="#d0d0d0">4 партиции</text>
+  <text x="316" y="168" text-anchor="middle" font-size="10" fill="#d0d0d0">клуч = sensor_id</text>
+
+  <rect x="392" y="10" width="236" height="280" rx="8" fill="#fbfbfb" stroke="#1b64be" stroke-width="1.5"/>
+  <text x="510" y="30" text-anchor="middle" font-weight="700" fill="#1b64be">Flink 2.3 апликација</text>
+  <rect x="408" y="42" width="204" height="30" rx="5" fill="#ffffff" stroke="#9c9c9c"/>
+  <text x="510" y="62" text-anchor="middle">KafkaSource · earliest | latest</text>
+  <rect x="408" y="84" width="204" height="44" rx="5" fill="#ffffff" stroke="#9c9c9c"/>
+  <text x="510" y="102" text-anchor="middle">event time + watermarks</text>
+  <text x="510" y="118" text-anchor="middle" font-size="10" fill="#5c5c5c">out-of-orderness 60 s · idleness 30 s</text>
+  <rect x="408" y="140" width="204" height="26" rx="5" fill="#ffffff" stroke="#9c9c9c"/>
+  <text x="510" y="157" text-anchor="middle" font-size="11">филтер: отстрани flush маркер</text>
+  <rect x="408" y="180" width="204" height="46" rx="5" fill="#e9f8f3" stroke="#00a888"/>
+  <text x="510" y="199" text-anchor="middle" font-weight="600">Аналитички модул</text>
+  <text x="510" y="215" text-anchor="middle" font-size="10">keyBy · tumbling 10 мин · Aggregate</text>
+  <rect x="408" y="234" width="204" height="46" rx="5" fill="#eef5fe" stroke="#1b64be"/>
+  <text x="510" y="253" text-anchor="middle" font-weight="600">Event-driven модул</text>
+  <text x="510" y="269" text-anchor="middle" font-size="10">keyBy · ValueState · тајмери</text>
+
+  <rect x="650" y="180" width="128" height="46" rx="6" fill="#262626"/>
+  <text x="714" y="199" text-anchor="middle" fill="#ffffff" font-weight="600">sensor-analytics</text>
+  <text x="714" y="215" text-anchor="middle" fill="#d0d0d0" font-size="10">JSON</text>
+  <rect x="650" y="234" width="128" height="46" rx="6" fill="#262626"/>
+  <text x="714" y="253" text-anchor="middle" fill="#ffffff" font-weight="600">sensor-alerts</text>
+  <text x="714" y="269" text-anchor="middle" fill="#d0d0d0" font-size="10">JSON</text>
+  <rect x="650" y="96" width="128" height="58" rx="6" fill="#ffffff" stroke="#9c9c9c" stroke-dasharray="5 4"/>
+  <text x="714" y="120" text-anchor="middle" font-weight="600">Dashboard</text>
+  <text x="714" y="137" text-anchor="middle" font-size="10" fill="#5c5c5c">Streamlit (бонус)</text>
+  <rect x="650" y="20" width="128" height="58" rx="6" fill="#ffffff" stroke="#9c9c9c"/>
+  <text x="714" y="40" text-anchor="middle" font-weight="600">лог (WARN)</text>
+  <text x="714" y="56" text-anchor="middle" font-size="10" fill="#5c5c5c">side output:</text>
+  <text x="714" y="68" text-anchor="middle" font-size="10" fill="#5c5c5c">задоцнети записи</text>
+
+  <line x1="96" y1="140" x2="116" y2="140" stroke="#5c5c5c" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="240" y1="140" x2="260" y2="140" stroke="#5c5c5c" stroke-width="1.5" marker-end="url(#ar)"/>
+  <path d="M370,140 L380,140 L380,57 L406,57" fill="none" stroke="#5c5c5c" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="510" y1="72" x2="510" y2="82" stroke="#5c5c5c" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="510" y1="128" x2="510" y2="138" stroke="#5c5c5c" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="510" y1="166" x2="510" y2="178" stroke="#5c5c5c" stroke-width="1.5" marker-end="url(#ar)"/>
+  <path d="M400,153 L400,257 L406,257" fill="none" stroke="#5c5c5c" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="408" y1="153" x2="400" y2="153" stroke="#5c5c5c" stroke-width="1.5"/>
+  <line x1="612" y1="203" x2="648" y2="203" stroke="#5c5c5c" stroke-width="1.5" marker-end="url(#ar)"/>
+  <line x1="612" y1="257" x2="648" y2="257" stroke="#5c5c5c" stroke-width="1.5" marker-end="url(#ar)"/>
+  <path d="M612,190 L632,190 L632,46 L648,46" fill="none" stroke="#5c5c5c" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+  <line x1="714" y1="180" x2="714" y2="156" stroke="#5c5c5c" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+  <path d="M778,257 L790,257 L790,125 L780,125" fill="none" stroke="#5c5c5c" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#ar)"/>
+</svg>
+<div class="caption">Слика 1. Тек на податоците: CSV → producer → Kafka → Flink (два модула) → Kafka → dashboard</div>
+</div>
+
+
+
+<h3>Producer</h3>
+<ul>
+<li><b>Редослед и формат.</b> Ги чита колоните, ги филтрира по <code>--start/--end/--sensors/--limit</code> и ги сортира по
+<code>(timestamp, sensor_id)</code>. Секое мерење оди како JSON <code>{sensor_id, ts, p1, p2, p0, lat, lon}</code>
+(<code>ts</code> во ms, UTC), со Kafka клуч <code>sensor_id</code>.</li>
+<li><b>Забрзување.</b> Пред секое праќање чека додека <code>(ts − ts₀) / speedup</code> секунди не поминат од почетокот. Со
+<code>--speedup 60</code> еден час податоци трае една минута; со <code>720</code>, 6 часа траат 30 s; <code>0</code> праќа без чекање.</li>
+<li><b>Неред.</b> Со веројатност <code>--late-prob</code> мерењето се задржува во приоритетна редица со време на пуштање
+<code>ts + d</code>, каде <code>d</code> е случаен број од 1 до <code>--max-delay-sec</code> секунди <b>event time</b>. Тоа се праќа кога
+нормалниот поток ќе стигне до тоа време, па доцнењето во event time не зависи од забрзувањето. Seed-от е фиксен (42), па истата
+команда ги задржува истите записи.</li>
+<li><b>Flush маркер</b> (<code>--flush</code>). На крајот праќа запис <code>{"sensor_id": "__FLUSH__", "ts": 2100-01-01, "flush": true}</code>
+<b>на секоја партиција</b> посебно, бидејќи watermark-от на изворот е минимум по партициите. Flink го филтрира веднаш по изворот:
+го поместува watermark-от, но не стигнува до модулите. Ефектот е опишан во поглавје 6.</li>
+</ul>
+
+<h2>3. Аналитички модул</h2>
+<p>Потокот се филтрира на валидни PM2.5 мерења, се партиционира со <code>keyBy(sensor_id)</code> и се агрегира во
+<b>tumbling прозорци од 10 минути во event time</b> (<code>TumblingEventTimeWindows.of(Duration.ofMinutes(10))</code>). Сензорот мери
+на ~2,5 минути, па во еден прозорец има ~4 мерења: доволно за просек, а сè уште во реално време.</p>
+<ul>
+<li><b><code>PmAggregate</code></b> (<code>AggregateFunction</code>) инкрементално го ажурира акумулаторот (број, збир/мин/макс на PM2.5,
+збир и број на PM10, последна локација), па состојбата по прозорец е константна, без листа на мерења.</li>
+<li><b><code>WindowResultFunction</code></b> (<code>ProcessWindowFunction</code>) го добива готовиот акумулатор и додава клуч, граници на
+прозорецот и AQI категорија. Резултатот оди во <code>sensor-analytics</code>.</li>
+<li><b>AQI категорија</b> по просечниот PM2.5, со граници на US EPA (2024): GOOD ≤ 9,0 · MODERATE ≤ 35,4 · UNHEALTHY_FOR_SENSITIVE_GROUPS
+≤ 55,4 · UNHEALTHY ≤ 125,4 · VERY_UNHEALTHY ≤ 225,4 · HAZARDOUS.</li>
+<li><b>Задоцнети записи.</b> <code>sideOutputLateData</code> (без allowed lateness) ги праќа записите чиј прозорец е веќе затворен на
+side output. <code>LateRecordLogger</code> ги логира како <code>WARN</code> (<code>LATE record sensor_id=… event_time=…</code>) и ги брои
+во метриката <code>lateRecords</code>.</li>
+</ul>
+<pre>{"sensor_id":"49199","window_start":1788220800000,"window_end":1788221400000,"count":4,"avg_pm25":1.75,
+ "min_pm25":1.0,"max_pm25":3.0,"avg_pm10":2.0,"aqi_category":"GOOD","lat":51.612,"lon":-1.269,
+ "processed_at":1796475085656,"run_id":"earliest"}</pre>
+
+<h2>4. Event-driven модул</h2>
+<p><code>AlertFunction</code> е <code>KeyedProcessFunction&lt;String, SensorReading, Alert&gt;</code>: за секој сензор посебно чува
+состојба и користи <b>event-time тајмери</b>. Детектира две ситуации:</p>
+<ol>
+<li><b>HIGH_POLLUTION_SUSTAINED.</b> PM2.5 &gt; 35 µg/m³ непрекинато 15 минути (35 е границата на MODERATE категоријата). При
+првото мерење над прагот се запишува почеток и се регистрира тајмер на <code>почеток + 15 мин</code>. Ако дојде мерење ≤ 35 пред тоа,
+тајмерот се брише (<code>deleteEventTimeTimer</code>) и серијата се ресетира. Ако тајмерот опали, се праќа аларм со времетраење,
+последна и максимална вредност. Почетокот останува запишан, па нов аларм има дури откако вредноста ќе падне и пак ќе порасне.</li>
+<li><b>SENSOR_OFFLINE / RECOVERED.</b> Секое мерење го поместува тајмерот „нема податоци“ на <code>ts + 30 мин</code> (стариот се брише).
+Ако опали, сензорот се означува како offline и се праќа SENSOR_OFFLINE. Следното мерење праќа RECOVERED со должината на прекинот.
+30 минути е ~12 пропуштени мерења (медијана 146 s, 99-ти перцентил 307 s), па не реагира на случаен пропуштен пакет; во целиот
+месец има 1.848 такви прекини.</li>
+</ol>
+
+<div class="two">
+<div>
+<h3>Состојба по сензор</h3>
+<table>
+<tr><th>Состојба</th><th>Значење</th></tr>
+<tr><td><code>lastSeen</code></td><td>event time на последното мерење</td></tr>
+<tr><td><code>offlineTimer</code></td><td>време на активниот offline тајмер</td></tr>
+<tr><td><code>offline</code></td><td>дали е испратен SENSOR_OFFLINE</td></tr>
+<tr><td><code>highSince</code></td><td>почеток на серијата над прагот</td></tr>
+<tr><td><code>highTimer</code></td><td>време на тајмерот за 15 мин</td></tr>
+<tr><td><code>highPeak</code>, <code>lastPm25</code></td><td>максимум во серијата, последна вредност</td></tr>
+<tr><td><code>buffer</code> (MapState)</td><td>мерења што чекаат watermark</td></tr>
+</table>
+</div>
+<div>
+<h3>Редослед во event time</h3>
+<p>Записите стигнуваат надвор од редослед, а „непрекинато 15 минути“ има смисла само по редослед на event time. Затоа
+<code>processElement</code> не го обработува мерењето веднаш: го става во <code>buffer</code> под неговиот <code>ts</code> и регистрира
+тајмер на <code>ts</code>. Тајмерот опаѓа кога watermark-от ќе го помине <code>ts</code>; тогаш <code>onTimer</code> ги обработува мерењата
+со тоа време, па сите се обработуваат по растечки event time, без разлика по кој редослед стигнале.</p>
+<p>Мерење со <code>ts</code> ≤ тековниот watermark е задоцнето: се отфрла и се брои во метриката <code>alertLateDropped</code>.</p>
+</div>
+</div>
+<p class="small">Бидејќи за еден клуч и време постои најмногу еден тајмер, тајмер се брише само ако истото време не го користи и
+друга логика (мерење во <code>buffer</code> или другиот аларм). Во <code>onTimer</code> прво се обработуваат мерењата, а потоа се проверува
+дали тоа е offline или high тајмерот: мерење точно на 30-тата минута го спречува offline алармот.</p>
+<pre>{"sensor_id":"93599","alert_type":"HIGH_POLLUTION_SUSTAINED","ts":1788235697000,"since":1788234797000,
+ "duration_min":15.0,"pm25":54.5,"max_pm25":65.33,"threshold":35.0,"message":"PM2.5 above 35.0 ug/m3 for 15.0 min",...}
+{"sensor_id":"93842","alert_type":"RECOVERED","ts":1788243780000,"last_seen":1788239043000,"duration_min":78.95,...}</pre>
+
+<h2>5. Event time и watermarks</h2>
+<p>Времето се зема од полето <code>ts</code> (<code>withTimestampAssigner</code>), не од времето на обработка. Watermark стратегијата е
+<code>WatermarkStrategy.forBoundedOutOfOrderness(Duration.ofSeconds(60)).withIdleness(Duration.ofSeconds(30))</code>
+(бројките се аргументи <code>--watermark-sec</code> и <code>--idle-sec</code>). KafkaSource пресметува watermark по партиција, а
+понатаму оди минимумот. <code>withIdleness</code> обезбедува партиција без податоци да не го блокира watermark-от.</p>
+
+<h3>Колку доцнење дозволуваме и зошто</h3>
+<p>Оригиналниот CSV е сортиран, па единствениот неред е тој што го прави producer-от: ~5% од записите
+(<code>--late-prob 0.05</code>) доцнат за <code>d</code> секунди event time, рамномерно од 1 до 120 s (<code>--max-delay-sec 120</code>).
+Значи <b>максималниот неред е 120 s</b>.</p>
+<ul>
+<li>Со граница <b>≥ 120 s</b> ниеден запис не би бил задоцнет, а цената е само 2 минути event time подоцнежни резултати
+(при забрзување 720 тоа е 0,17 s реално време).</li>
+<li>Избравме <b>60 s</b>, т.е. помалку од максималниот неред, свесно: компромис меѓу брзина и комплетност, и за side output-от
+да има што да покаже. Запис со <code>d</code> &gt; 60 s е задоцнет ако паднал во последните <code>d − 60</code> секунди на својот прозорец.
+За <code>d</code> рамномерно од 60 до 120 s тоа е во просек 30 од 600 s, т.е. 5%; бидејќи само половина од задоцнетите имаат
+<code>d</code> &gt; 60 s, се очекува ~2,5% од задоцнетите, или <b>~42 од 1.669</b> во тестот.</li>
+<li>Измеривме само <b>2 до 5</b>. Причината: Flink го емитува watermark-от периодично, на секои 200 ms реално време
+(<code>pipeline.auto-watermark-interval</code>). При забрзување 720 тоа е 144 s event time, па во меѓувреме watermark-от заостанува и
+вистинската граница е 60 s плус до 144 s. При помало забрзување (на пр. 60, т.е. 12 s по интервал) би имало повеќе задоцнети записи.</li>
+</ul>
+<div class="note">За продукциска употреба би избрале граница ≥ максималното доцнење (120 s): еден прозорец има само ~4 мерења, па
+изгубено мерење видливо го менува просекот. 60 s е избрано за да се демонстрира однесувањето кон задоцнети записи.</div>
+
+<h2>6. Споредба: earliest и latest offset</h2>
+<p>Апликацијата прима <code>--offset earliest|latest</code> (<code>OffsetsInitializer.earliest()</code> / <code>latest()</code>) и
+<code>--run-id</code> кој се запишува во секој излез, за двете извршувања да се разликуваат во истите topics. Скриптата
+<code>experiment.ps1</code> ги изведува двете над истите податоци (01.09.2026, 00:00–06:00: 32.667 мерења, 184 сензори, 1.669 задржани):</p>
+<ul>
+<li><b>latest:</b> апликацијата се стартува прва; потоа producer-от праќа со забрзување 720 (6 часа за ~30 s), со неред и flush маркер.</li>
+<li><b>earliest:</b> откако сите податоци се веќе во <code>sensor-raw</code>, се стартува уште една инстанца која чита од почеток.</li>
+</ul>
+<p><code>compare_runs.py</code> ги чита двата излезни topics, ги дели по <code>run_id</code>, ги зачувува во датотеки и ги споредува по клуч
+(<code>sensor_id, window_start</code> за прозорци, <code>sensor_id, alert_type, ts</code> за аларми).</p>
+
+<table>
+<tr><th>Со flush маркер (06.12.2026)</th><th class="num">earliest</th><th class="num">latest</th></tr>
+<tr><td>Прозорци (sensor-analytics)</td><td class="num">6.284</td><td class="num">6.284</td></tr>
+<tr class="hl"><td>Мерења внатре во прозорците</td><td class="num">31.016</td><td class="num">31.014</td></tr>
+<tr><td>Аларми вкупно</td><td class="num">213</td><td class="num">213</td></tr>
+<tr><td>&nbsp;&nbsp;HIGH_POLLUTION_SUSTAINED / RECOVERED / SENSOR_OFFLINE</td><td class="num">13 / 8 / 192</td><td class="num">13 / 8 / 192</td></tr>
+<tr class="hl"><td>Логирани задоцнети записи</td><td class="num">0</td><td class="num">2</td></tr>
+<tr><td>Прозорци со различни вредности</td><td class="num" colspan="2" style="text-align:center">2 (count, avg/max PM2.5, avg PM10)</td></tr>
+<tr><td>Аларми со разлика</td><td class="num" colspan="2" style="text-align:center">0</td></tr>
+<tr class="hl"><td>Време од прв до последен излез</td><td class="num">0,46 s</td><td class="num">29,2 s</td></tr>
+<tr><td>Вкупно (стартување, кај latest и читање CSV, плус 15 s чекање на мир)</td><td class="num">45,6 s</td><td class="num">91,3 s</td></tr>
+</table>
+
+<h3>Дали резултатите се исти и зошто</h3>
+<ul>
+<li><b>Речиси исти.</b> Двете извршувања ги читаат истите записи од истиот topic, а логиката зависи само од event time, не од тоа
+кога записот е обработен. Ако ниеден запис не е задоцнет, резултатот е детерминистички. Во тестот без flush (подолу) двете
+извршувања се идентични запис по запис.</li>
+<li><b>Разликата е само од задоцнетите записи.</b> Кај <b>latest</b> податоците пристигаат во живо и watermark-от напредува заедно
+со нив, па задржан запис кој стигнува откако неговиот прозорец е затворен оди на side output. Двата такви записи (сензор 83597) се
+точно двете мерења помалку и двата различни прозорци. Кај <b>earliest</b> изворот чита сè што е во topic-от со голема брзина, а
+watermark-от, кој се емитува на 200 ms, заостанува зад податоците, па практично ниеден запис не е задоцнет. Претходниот ден истиот
+експеримент даде 5 задоцнети записи: бројот кај latest зависи од времето на реалниот свет и не е репродуцибилен.</li>
+<li><b>Алармите се исти</b>, бидејќи <code>AlertFunction</code> ги подредува мерењата по event time пред да ги обработи.</li>
+<li><b>Времетраење.</b> earliest ги испраќа сите резултати за под половина секунда (ограничено само од брзината на обработка),
+а latest е ограничен од темпото на producer-от (6 часа / 720 = 30 s), па излезите излегуваат постепено, како во реално време.</li>
+</ul>
+
+<h3>Што се случува со последните прозорци и тајмери кога податоците ќе завршат</h3>
+<p>Истиот експеримент без flush маркер (<code>experiment.ps1 -NoFlush</code>):</p>
+<table>
+<tr><th>Истите 6 часа</th><th class="num">со flush</th><th class="num">без flush</th><th class="num">разлика</th></tr>
+<tr><td>Прозорци</td><td class="num">6.284</td><td class="num">6.110</td><td class="num">−174</td></tr>
+<tr><td>Мерења во прозорците</td><td class="num">31.016</td><td class="num">30.162</td><td class="num">−854</td></tr>
+<tr class="hl"><td>SENSOR_OFFLINE</td><td class="num">192</td><td class="num">12</td><td class="num">−180</td></tr>
+<tr><td>HIGH_POLLUTION_SUSTAINED / RECOVERED</td><td class="num">13 / 8</td><td class="num">13 / 8</td><td class="num">0</td></tr>
+</table>
+<ul>
+<li><b>Последниот прозорец никогаш не се затвора.</b> Watermark-от е <i>најголем event time − 60 s</i>. Последното мерење е во 05:59:59,
+па watermark-от застанува на ~05:59, а прозорецот 05:50–06:00 бара watermark ≥ 06:00. Сите 174 прозорци што недостасуваат се
+токму 05:50–06:00 (по еден за секој сензор активен тогаш), со 854 мерења.</li>
+<li><b>Тајмерите во иднината не опаѓаат.</b> 180 SENSOR_OFFLINE аларми недостасуваат: тоа се сензорите што праќале до крајот, чии
+30-минутни тајмери се после последниот watermark. Без flush тие никогаш не опаѓаат, иако сензорите навистина престанале да праќаат.</li>
+<li><b>Чекањето не помага.</b> Event time напредува само со нови податоци. <code>withIdleness</code> само исклучува неактивни партиции од
+минимумот, не го поместува watermark-от напред. Резултатите остануваат „заглавени“ во состојбата.</li>
+<li><b>Flush маркерот</b> праќа запис со време во далечна иднина на секоја партиција, watermark-от скока преку сè, и сите отворени
+прозорци и тајмери опаѓаат одеднаш. Затоа со flush има 192 offline аларми: 12 од прекини во текот на денот (8 од нив подоцна со
+RECOVERED) и 180 на крајот, по еден за секој сензор што праќал до крајот. Нивниот <code>ts</code> е 30 минути по последното мерење на сензорот, т.е. точно таму каде
+би биле и да продолжел потокот. Друга опција е bounded извор (<code>setBounded(OffsetsInitializer.latest())</code>), кој на крајот
+емитува <code>Long.MAX_VALUE</code> watermark, но тогаш апликацијата повеќе не е бесконечен поток.</li>
+</ul>
+
+<h2>7. Ограничувања</h2>
+<ul>
+<li>Задоцнетите записи се само логирани; не се додаваат во прозорците (нема allowed lateness), а event-driven модулот ги отфрла.</li>
+<li>Ако сензорот престане да праќа додека е над прагот, HIGH_POLLUTION алармот сепак опаѓа по 15 минути; offline алармот следи по 30.</li>
+<li>Checkpointing е исклучен по default (<code>--checkpoint-ms</code> го вклучува); без него, при пад на апликацијата состојбата се губи.</li>
+<li>Flush маркерот е вештачки: по него сите понатамошни записи на истиот topic се задоцнети, па topic-от се ресетира пред нов тест
+(<code>create_topics.ps1 -Reset</code>).</li>
+</ul>
+
+</body>
+</html>

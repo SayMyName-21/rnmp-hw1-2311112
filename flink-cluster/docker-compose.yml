@@ -1,0 +1,41 @@
+name: rnmp-flink
+
+x-flink-config: &flink-config
+  FLINK_PROPERTIES: |
+    jobmanager.rpc.address: jobmanager
+    taskmanager.numberOfTaskSlots: 8
+    parallelism.default: 4
+    taskmanager.memory.process.size: 2560m
+    rest.flamegraph.enabled: true
+
+services:
+  jobmanager:
+    image: flink:2.3.0-java17
+    container_name: flink-jobmanager
+    command: jobmanager
+    ports:
+      - "8081:8081"
+    environment: *flink-config
+    volumes:
+      - ../flink-job/target:/opt/jobs:ro
+    networks: [kafka]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/overview || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  taskmanager:
+    image: flink:2.3.0-java17
+    container_name: flink-taskmanager
+    command: taskmanager
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+    environment: *flink-config
+    networks: [kafka]
+
+networks:
+  kafka:
+    name: rnmp_homework1_default
+    external: true
